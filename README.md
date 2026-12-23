@@ -53,3 +53,7 @@ Os botões **PNG** e **SVG** baixam o quadro inteiro nas cores do tema atual. No
 - `src/export.ts`: imagem PNG e SVG
 - `src/shortcuts.ts`: atalhos
 - `src/components/FlowEditor.tsx`: o quadro
+
+## Licença
+
+[MIT](LICENSE)
