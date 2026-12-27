@@ -5,6 +5,7 @@ import {
   arrowHead, autoLayout, bounds, fillPositions, freeSpot, groupAt, groupBox, groupBoxes, labelPoint, LINE, nodeBox, nodeSize, pathOf, placeChild, route, snap, wrapText,
 } from '../geometry.ts'
 import type { Pt } from '../geometry.ts'
+import { HELP } from '../help.ts'
 import { parseFlow, pruneExtra, serializeFlow } from '../md.ts'
 import { ancestors, dropEmptyGroups, insert, nextId, NODE_TYPES, nodesIn, pick, usedIds } from '../model.ts'
 import type { Direction, FlowDoc, FlowNode, NodeType } from '../model.ts'
@@ -18,10 +19,10 @@ interface Editing { key: string; draft: string; isNew: boolean }
 interface View { x: number; y: number; z: number }
 type Drag =
   | { kind: 'pan'; start: Pt; view: View; clear: boolean }
-  | { kind: 'move'; start: Pt; base: FlowDoc; key: string; additive: boolean }
+  | { kind: 'move'; start: Pt; base: FlowDoc; key: string; additive: boolean; frame?: boolean }
   | { kind: 'resize'; start: Pt; base: FlowDoc; id: string }
   | { kind: 'link'; start: Pt; from: string }
-  | { kind: 'box'; start: Pt }
+  | { kind: 'box'; start: Pt; keep: string[] }
 
 const CREATE = new Set<string>(NODE_TYPES.map((t) => t.type))
 const TURN: Record<Direction, Direction> = { TD: 'LR', TB: 'LR', LR: 'TD', BT: 'RL', RL: 'BT' }
@@ -90,6 +91,8 @@ export function FlowEditor({ name, initial, combos, showCode, onCloseCode, onCha
     moved: false,
     line: null as { from: string; to: Pt } | null,
     box: null as { a: Pt; b: Pt } | null,
+    /** Menu do botão direito, em pixels da janela. */
+    menu: null as Pt | null,
   }).current
   if (!s.doc) s.doc = fillPositions(initial)
   const draw = () => redraw((n) => n + 1)
@@ -156,6 +159,17 @@ export function FlowEditor({ name, initial, combos, showCode, onCloseCode, onCha
       if (JSON.stringify(next) !== JSON.stringify(s.doc)) commit(next, ed.isNew)
     }
     draw()
+  }
+
+  /** Esc num nó recém-criado e ainda sem texto: desfaz a criação e volta ao nó de onde ele saiu. */
+  function undoNewNode(): boolean {
+    const ed = s.editing
+    if (!ed?.isNew || ed.key[0] !== 'n' || ed.draft.trim()) return false
+    const from = s.doc.edges.find((e) => e.to === ed.key.slice(2))?.from
+    s.editing = null
+    s.sel = from ? [`n:${from}`] : []
+    travel('past', 'future')
+    return true
   }
 
   function type(draft: string) {
@@ -495,6 +509,35 @@ export function FlowEditor({ name, initial, combos, showCode, onCloseCode, onCha
 
   /* ---------- mouse e toque ---------- */
 
+  /** Tudo o que a área toca. Um grupo só entra se a área pegar a moldura inteira. */
+  function inArea(a: Pt, b: Pt): string[] {
+    const x1 = Math.min(a.x, b.x), x2 = Math.max(a.x, b.x), y1 = Math.min(a.y, b.y), y2 = Math.max(a.y, b.y)
+    const touches = (x: number, y: number, w: number, h: number) => x + w / 2 > x1 && x - w / 2 < x2 && y + h / 2 > y1 && y - h / 2 < y2
+    return [
+      ...s.doc.nodes.filter((n) => { const k = nodeBox(n); return touches(k.x, k.y, k.w, k.h) }).map((n) => `n:${n.id}`),
+      ...groupBoxes(s.doc).filter(({ box: g }) => g.x - g.w / 2 > x1 && g.x + g.w / 2 < x2 && g.y - g.h / 2 > y1 && g.y + g.h / 2 < y2).map((g) => `g:${g.id}`),
+      ...s.doc.notes.filter((k) => touches(k.x + k.w / 2, k.y + k.h / 2, k.w, k.h)).map((k) => `k:${k.id}`),
+    ]
+  }
+
+  /** Moldura em volta de vários itens selecionados, que passam a se mover e apagar juntos. */
+  function selectionFrame(doc: FlowDoc) {
+    const boxes = [
+      ...doc.nodes.filter((n) => s.sel.includes(`n:${n.id}`)).map(nodeBox),
+      ...groupBoxes(doc).filter((g) => s.sel.includes(`g:${g.id}`)).map((g) => g.box),
+      ...doc.notes.filter((k) => s.sel.includes(`k:${k.id}`)).map((k) => ({ x: k.x + k.w / 2, y: k.y + k.h / 2, w: k.w, h: k.h })),
+    ]
+    if (boxes.length < 2) return null
+    const pad = 14
+    const left = Math.min(...boxes.map((b) => b.x - b.w / 2)) - pad
+    const top = Math.min(...boxes.map((b) => b.y - b.h / 2)) - pad
+    return {
+      left, top,
+      width: Math.max(...boxes.map((b) => b.x + b.w / 2)) + pad - left,
+      height: Math.max(...boxes.map((b) => b.y + b.h / 2)) + pad - top,
+    }
+  }
+
   function onPointerDown(e: React.PointerEvent) {
     const t = e.target as Element
     if (t.closest('textarea, a, input, button') || s.drag) return
@@ -514,8 +557,10 @@ export function FlowEditor({ name, initial, combos, showCode, onCloseCode, onCha
       if (additive) s.sel = s.sel.includes(key) ? s.sel.filter((k) => k !== key) : [...s.sel, key]
       else if (!s.sel.includes(key)) s.sel = [key]
       s.drag = { kind: 'move', start, base: s.doc, key, additive }
-    } else if (e.shiftKey) s.drag = { kind: 'box', start }
-    else s.drag = { kind: 'pan', start, view: s.view, clear: true }
+    } else if (t.closest('[data-frame]') && !e.shiftKey) {
+      s.drag = { kind: 'move', start, base: s.doc, key: s.sel.find((k) => k[0] !== 'e')!, additive: false, frame: true }
+    } else if (e.pointerType === 'touch') s.drag = { kind: 'pan', start, view: s.view, clear: true } // no toque, o dedo move o quadro
+    else s.drag = { kind: 'box', start, keep: e.shiftKey ? s.sel : [] }
     draw()
   }
 
@@ -563,6 +608,8 @@ export function FlowEditor({ name, initial, combos, showCode, onCloseCode, onCha
       draw()
     } else {
       s.box = { a: toWorld({ clientX: d.start.x, clientY: d.start.y }), b: toWorld(e) }
+      s.linking = null
+      s.sel = [...new Set([...d.keep, ...inArea(s.box.a, s.box.b)])]
       draw()
     }
   }
@@ -573,7 +620,17 @@ export function FlowEditor({ name, initial, combos, showCode, onCloseCode, onCha
     s.drag = null
     const cancelled = e.type === 'pointercancel'
     if (d.kind === 'pan' && d.clear && !s.moved) { s.sel = []; s.linking = null }
-    else if (d.kind === 'move' && !s.moved && !d.additive) s.sel = [d.key]
+    else if (d.kind === 'pan' && e.button === 2 && !s.moved && !cancelled) {
+      // clique simples com o botão direito num nó ou na moldura da seleção; arrastar continua movendo o quadro
+      const t = e.target as Element
+      const key = t.closest<HTMLElement>('[data-key]')?.dataset.key
+      if (key?.[0] === 'n' || t.closest('[data-frame]')) {
+        if (key && !s.sel.includes(key)) s.sel = [key]
+        s.linking = null
+        s.menu = { x: e.clientX, y: e.clientY }
+      }
+    }
+    else if (d.kind === 'move' && !s.moved && !d.additive) s.sel = d.frame ? [] : [d.key]
     else if (d.kind === 'move' || d.kind === 'resize') {
       const done = d.kind === 'move' && s.moved ? adopt(s.doc, s.sel) : s.doc
       s.doc = d.base
@@ -585,16 +642,9 @@ export function FlowEditor({ name, initial, combos, showCode, onCloseCode, onCha
         const p = toWorld(e)
         createNode('processo', s.doc.nodes.find((n) => n.id === d.from), { x: snap(p.x), y: snap(p.y) })
       }
-    } else if (d.kind === 'box' && s.box) {
-      const { a, b } = s.box
-      const x1 = Math.min(a.x, b.x), x2 = Math.max(a.x, b.x), y1 = Math.min(a.y, b.y), y2 = Math.max(a.y, b.y)
-      const inside = (x: number, y: number, w: number, h: number) => x + w / 2 > x1 && x - w / 2 < x2 && y + h / 2 > y1 && y - h / 2 < y2
-      s.sel = [
-        ...s.doc.nodes.map(nodeBox).flatMap((n, i) => (inside(n.x, n.y, n.w, n.h) ? [`n:${s.doc.nodes[i].id}`] : [])),
-        // grupo só entra se a área pegar a moldura inteira
-        ...groupBoxes(s.doc).filter(({ box: g }) => g.x - g.w / 2 > x1 && g.x + g.w / 2 < x2 && g.y - g.h / 2 > y1 && g.y + g.h / 2 < y2).map((g) => `g:${g.id}`),
-        ...s.doc.notes.filter((k) => inside(k.x + k.w / 2, k.y + k.h / 2, k.w, k.h)).map((k) => `k:${k.id}`),
-      ]
+    } else if (d.kind === 'box') {
+      if (cancelled || (!s.moved && d.keep.length)) s.sel = d.keep
+      else if (!s.moved) { s.sel = []; s.linking = null }
     }
     s.line = null
     s.box = null
@@ -626,10 +676,11 @@ export function FlowEditor({ name, initial, combos, showCode, onCloseCode, onCha
     onBlur: () => finishEdit(key),
     onKeyDown: (e: React.KeyboardEvent) => {
       if (e.nativeEvent.isComposing) return
-      if (e.key === 'Escape') { e.preventDefault(); finishEdit(key, !multiline && !editing!.isNew) }
+      if (e.key === 'Escape') { e.preventDefault(); if (!undoNewNode()) finishEdit(key, !multiline && !editing!.isNew) }
       else if (e.key === 'Enter' && !e.shiftKey && (!multiline || e.ctrlKey || e.metaKey)) { e.preventDefault(); finishEdit(key) }
     },
   })
+  const frame = !editing && !linking && s.drag?.kind !== 'box' ? selectionFrame(doc) : null
   const line = s.line && byId.get(s.line.from)
   const horizontal = doc.direction === 'LR' || doc.direction === 'RL'
   const grid = 24 * view.z * (view.z < 0.5 ? 4 : 1)
@@ -639,7 +690,7 @@ export function FlowEditor({ name, initial, combos, showCode, onCloseCode, onCha
       <div className="board">
       <div
         ref={stage}
-        className={`stage${linking ? ' linking' : ''}`}
+        className={`stage${linking ? ' linking' : ''}${s.drag?.kind === 'pan' ? ' panning' : ''}`}
         style={{ backgroundSize: `${grid}px ${grid}px`, backgroundPosition: `${view.x}px ${view.y}px` }}
         onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
         onDoubleClick={onDoubleClick} onContextMenu={(e) => e.preventDefault()}
@@ -659,6 +710,7 @@ export function FlowEditor({ name, initial, combos, showCode, onCloseCode, onCha
               </div>
             )
           })}
+          {frame && <div className="selection-frame" data-frame style={frame} />}
           <svg className="edges" width="1" height="1">
             {doc.edges.map((e) => {
               const pts = route(byId.get(e.from)!, byId.get(e.to)!, doc.direction, doc.nodes)
@@ -720,18 +772,9 @@ export function FlowEditor({ name, initial, combos, showCode, onCloseCode, onCha
         {linking && <div className="hint">Clique no nó de destino, ou use as setas do teclado e <kbd>Enter</kbd>. <kbd>Esc</kbd> cancela.</div>}
       </div>
 
-      <div className="toolbar" role="toolbar" aria-label="Criar no quadro">
-        {NODE_TYPES.map((t) => (
-          <button key={t.type} title={`${t.name} (${showCombo(combos[t.type])})`} aria-label={t.name} onClick={() => run(t.type)}>
-            <Shape type={t.type} w={t.type === 'conector' ? 20 : t.type === 'banco' ? 22 : 28} h={20} />
-            <kbd>{showCombo(combos[t.type])}</kbd>
-          </button>
-        ))}
-        <button title={`Nota no quadro (${showCombo(combos.nota)})`} aria-label="Nota no quadro" onClick={() => run('nota')}>
-          <span className="note-icon" />
-          <kbd>{showCombo(combos.nota)}</kbd>
-        </button>
-      </div>
+      {s.menu && <ContextMenu at={s.menu} label={sel.length > 1 ? `Apagar ${sel.length} itens` : 'Apagar nó'} onDelete={remove} onClose={() => { s.menu = null; draw() }} />}
+
+      <Toolbar combos={combos} run={run} />
 
       <div className="zoom" role="group" aria-label="Zoom e histórico">
         <button aria-label="Desfazer" title="Desfazer (Ctrl + Z)" disabled={!s.past.length} onClick={() => travel('past', 'future')}>↶</button>
@@ -767,6 +810,98 @@ function NodeView({ node, selected, source, field }: { node: FlowNode; selected:
         ? <textarea {...field} aria-label="Texto do nó" style={{ width: Math.max(32, t.w + 4), height: t.h }} />
         : <span className="label" style={{ lineHeight: `${LINE}px` }}>{t.lines.join('\n')}</span>}
       {(['t', 'r', 'b', 'l'] as const).map((side) => <i key={side} className={`port ${side}`} data-link title="Arraste para ligar" />)}
+    </div>
+  )
+}
+
+const TOOLS = [...NODE_TYPES.map(({ type, name }) => ({ id: type, name })), { id: 'nota' as const, name: 'Nota no quadro' }]
+const TIP_W = 290
+
+function Toolbar({ combos, run }: { combos: Combos; run: (action: Action) => void }) {
+  const [tip, setTip] = useState<{ tool: (typeof TOOLS)[number]; left: number; bottom: number } | null>(null)
+  const show = (tool: (typeof TOOLS)[number], button: Element) => {
+    const r = button.getBoundingClientRect()
+    setTip({ tool, left: Math.max(8, Math.min(r.x + r.width / 2 - TIP_W / 2, innerWidth - TIP_W - 8)), bottom: innerHeight - r.top + 12 })
+  }
+  const hide = () => setTip(null)
+  const open = tip !== null
+  useEffect(() => {
+    if (!open) return
+    // qualquer tecla esconde o cartão, para ele não cobrir o quadro enquanto se cria pelo teclado
+    window.addEventListener('keydown', hide, true)
+    return () => window.removeEventListener('keydown', hide, true)
+  }, [open])
+  return (
+    <>
+      <div className="toolbar" role="toolbar" aria-label="Criar no quadro" onPointerLeave={hide} onScroll={hide}>
+        {TOOLS.map((t) => (
+          <button key={t.id} aria-label={t.name} aria-describedby={tip?.tool === t ? 'tool-tip' : undefined}
+            onPointerEnter={(e) => { if (e.pointerType !== 'touch') show(t, e.currentTarget) }}
+            onFocus={(e) => { if (e.currentTarget.matches(':focus-visible')) show(t, e.currentTarget) }}
+            onBlur={hide} onClick={() => { hide(); run(t.id) }}>
+            {t.id === 'nota' ? <span className="note-icon" /> : <Shape type={t.id} w={t.id === 'conector' ? 20 : t.id === 'banco' ? 22 : 28} h={20} />}
+            <kbd>{showCombo(combos[t.id])}</kbd>
+          </button>
+        ))}
+      </div>
+      {tip && <ToolTip id={tip.tool.id} name={tip.tool.name} combo={combos[tip.tool.id]} left={tip.left} bottom={tip.bottom} />}
+    </>
+  )
+}
+
+function ToolTip({ id, name, combo, left, bottom }: { id: NodeType | 'nota'; name: string; combo: string; left: number; bottom: number }) {
+  const { about, sample, use } = HELP[id]
+  const size = id === 'nota' ? null : nodeSize(id, sample)
+  return (
+    <div className="tool-tip" role="tooltip" id="tool-tip" style={{ left, bottom, width: TIP_W }}>
+      <header><strong>{name}</strong><kbd>{showCombo(combo)}</kbd></header>
+      <p>{about}</p>
+      <div className="tip-sample" aria-hidden="true">
+        {id === 'nota' || !size
+          ? <span className="tip-note">{sample}</span>
+          : <div style={{ position: 'relative', width: size.w, height: size.h }}>
+              <NodeView node={{ id: 'exemplo', type: id, label: sample, x: size.w / 2, y: size.h / 2 }} selected={false} source={false} field={null} />
+            </div>}
+      </div>
+      <p><b>Exemplo:</b> {use}</p>
+    </div>
+  )
+}
+
+function ContextMenu({ at, label, onDelete, onClose }: { at: Pt; label: string; onDelete: () => void; onClose: () => void }) {
+  const el = useRef<HTMLDivElement>(null)
+  const close = useRef(onClose)
+  close.current = onClose
+  useLayoutEffect(() => {
+    // perto da borda, o menu volta para dentro da janela
+    const m = el.current!
+    m.style.left = `${Math.min(at.x, innerWidth - m.offsetWidth - 8)}px`
+    m.style.top = `${Math.min(at.y, innerHeight - m.offsetHeight - 8)}px`
+  }, [at])
+  useEffect(() => {
+    const outside = (e: Event) => { if (!el.current?.contains(e.target as Node)) close.current() }
+    const key = (e: KeyboardEvent) => {
+      if (['Enter', ' ', 'Tab'].includes(e.key)) return
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation() }
+      close.current()
+    }
+    const leave = () => close.current()
+    window.addEventListener('pointerdown', outside, true)
+    window.addEventListener('wheel', outside, true)
+    window.addEventListener('keydown', key, true)
+    window.addEventListener('blur', leave)
+    window.addEventListener('resize', leave)
+    return () => {
+      window.removeEventListener('pointerdown', outside, true)
+      window.removeEventListener('wheel', outside, true)
+      window.removeEventListener('keydown', key, true)
+      window.removeEventListener('blur', leave)
+      window.removeEventListener('resize', leave)
+    }
+  }, [])
+  return (
+    <div ref={el} className="context-menu" role="menu" style={{ left: at.x, top: at.y }} onContextMenu={(e) => e.preventDefault()}>
+      <button role="menuitem" autoFocus onClick={() => { onClose(); onDelete() }}>{label}<kbd>Delete</kbd></button>
     </div>
   )
 }

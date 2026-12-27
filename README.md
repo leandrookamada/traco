@@ -33,7 +33,7 @@ Na tela inicial, escolha a pasta onde ficarão os projetos e aceite a permissão
 | Alt + G | Baixa o quadro como PNG |
 | Ctrl + Alt + P / F / N | Nova pasta / fluxograma / arquivo de notas |
 
-O nó novo já sai ligado ao nó selecionado. Para criar um nó solto, aperte Esc antes. A lista completa está no botão **Atalhos**, onde também dá para trocar as combinações.
+O nó novo já sai ligado ao nó selecionado. Criou o nó errado? Aperte Esc antes de escrever e ele é desfeito. Para apagar um nó, clique nele com o botão direito ou use Delete. Para mexer em vários de uma vez, arraste numa área em branco: o que ficar dentro vira um bloco, que você move ou apaga junto. O quadro se move com a roda do mouse ou arrastando com o botão direito. Para criar um nó solto, aperte Esc com o nó anterior selecionado, fora do campo de texto. A lista completa está no botão **Atalhos**, onde também dá para trocar as combinações.
 
 ## Formato do arquivo
 

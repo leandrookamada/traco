@@ -78,9 +78,9 @@ main { flex: 1; min-width: 0; position: relative; }
 
 .flow-editor { position: absolute; inset: 0; display: flex; }
 .board { flex: 1; min-width: 0; position: relative; }
-.stage { position: absolute; inset: 0; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab;
+.stage { position: absolute; inset: 0; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; cursor: default;
   background-image: radial-gradient(circle at 0 0, var(--grid) 1.2px, transparent 1.3px); }
-.stage:active { cursor: grabbing; }
+.stage.panning, .stage.panning * { cursor: grabbing; }
 .stage.linking, .stage.linking * { cursor: crosshair; }
 .world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 .edges { position: absolute; overflow: visible; }
@@ -118,6 +118,7 @@ main { flex: 1; min-width: 0; position: relative; }
 .edge-label { position: absolute; transform: translate(-50%, -50%); background: var(--bg); padding: 0 6px; border-radius: 4px; font-weight: 500; line-height: 20px; white-space: pre; text-align: center; cursor: pointer; color: var(--soft); }
 .edge-label textarea { display: block; color: var(--ink); }
 .edge-label.selected { color: var(--accent); box-shadow: 0 0 0 1.5px var(--accent); }
+.selection-frame { position: absolute; border: 1.5px dashed var(--accent); border-radius: 8px; background: color-mix(in srgb, var(--accent) 6%, transparent); cursor: move; }
 .marquee { position: absolute; border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); pointer-events: none; }
 
 .sticky { position: absolute; background: var(--note); color: var(--note-ink); border: 1px solid var(--note-line); border-radius: 3px; cursor: move; }
@@ -133,8 +134,15 @@ main { flex: 1; min-width: 0; position: relative; }
 .hint { position: absolute; top: 60px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 7px 14px; border-radius: 6px; max-width: 92%; }
 .hint kbd { color: inherit; }
 
+.context-menu { position: fixed; z-index: 10; padding: 4px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; box-shadow: var(--shadow); }
+.context-menu button { display: flex; align-items: center; justify-content: space-between; gap: 20px; width: 100%; color: var(--danger); }
 .toolbar { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); max-width: calc(100% - 24px); overflow-x: auto; display: flex; gap: 2px; padding: 5px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); }
 .toolbar button { display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 8px 9px 4px; min-width: 56px; }
+.tool-tip { position: fixed; z-index: 10; padding: 12px 14px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); font-size: 13px; pointer-events: none; animation: tip .12s .2s both; }
+.tool-tip header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 2px; font-size: 14px; }
+.tip-sample { display: flex; justify-content: center; padding: 14px 0; margin: 10px 0; background: var(--panel); border-radius: 6px; }
+.tip-note { max-width: 170px; padding: 8px 10px; background: var(--note); color: var(--note-ink); border: 1px solid var(--note-line); border-radius: 4px; }
+@keyframes tip { from { opacity: 0; } }
 .note-icon { width: 22px; height: 20px; background: var(--note); border: 1.5px solid var(--note-line); border-radius: 2px; }
 .zoom { position: absolute; top: 12px; left: 12px; max-width: calc(100% - 24px); display: flex; flex-wrap: wrap; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 2px; font-size: 13px; }
 .zoom button { padding: 4px 9px; }

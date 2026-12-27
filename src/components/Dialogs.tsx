@@ -57,13 +57,17 @@ const FIXED = [
   ['Shift + Enter', 'Quebrar linha dentro do nó'],
   ['Setas', 'Ir para o nó vizinho'],
   ['Shift + setas', 'Mover o item'],
+  ['Esc', 'Desfazer o nó recém-criado, ainda sem texto, ou tirar a seleção'],
   ['Delete', 'Apagar'],
+  ['Botão direito no nó ou na seleção', 'Abrir o menu para apagar'],
   ['Ctrl + Z / Ctrl + Shift + Z', 'Desfazer / refazer'],
   ['Ctrl + C / X / V', 'Copiar, recortar e colar, também entre fluxogramas'],
   ['Ctrl + D', 'Duplicar'],
   ['Ctrl + A', 'Selecionar tudo'],
   ['Ctrl + roda do mouse', 'Zoom'],
-  ['Shift + arrastar', 'Selecionar uma área'],
+  ['Arrastar no vazio', 'Selecionar uma área para mover ou apagar tudo junto'],
+  ['Shift + arrastar', 'Somar outra área à seleção'],
+  ['Arrastar com o botão direito', 'Mover o quadro (ou use a roda do mouse)'],
 ]
 
 export function Shortcuts({ combos, onChange, onClose }: { combos: Combos; onChange: (c: Combos) => void; onClose: () => void }) {
