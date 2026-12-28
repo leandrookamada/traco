@@ -1,0 +1,76 @@
+import { abrir, arrastar, caminhos, expect, FLUXO, linha, responder, test } from './apoio.ts'
+
+/* Um teste (ou mais) para cada erro de ERROS.md, com o número no nome.
+ * `test.fail` marca erro ainda aberto: o teste roda e a falha é esperada. Quando a correção chega,
+ * ele passa, o fluxo acusa, e aí é trocar por `test` e marcar o erro como corrigido em ERROS.md. */
+
+test('ERR-001 arrastar um arquivo para uma pasta', async ({ page }) => {
+  await abrir(page, { 'Destino/': '', 'solto.md': FLUXO })
+  await arrastar(page, linha(page, 'solto'), linha(page, 'Destino'))
+  await expect.poll(() => caminhos(page)).toEqual(['Destino/', 'Destino/solto.md'])
+})
+
+test('ERR-001 arrastar uma pasta para outra', async ({ page }) => {
+  await abrir(page, { 'Destino/': '', 'Projeto/dentro/a.md': FLUXO })
+  await arrastar(page, linha(page, 'Projeto'), linha(page, 'Destino'))
+  await expect.poll(() => caminhos(page))
+    .toEqual(['Destino/', 'Destino/Projeto/', 'Destino/Projeto/dentro/', 'Destino/Projeto/dentro/a.md'])
+})
+
+test('ERR-001 arrastar um arquivo de volta para a raiz', async ({ page }) => {
+  await abrir(page, { 'Projeto/a.md': FLUXO })
+  await arrastar(page, linha(page, 'a'), page.locator('.sidebar .root'))
+  await expect.poll(() => caminhos(page)).toEqual(['Projeto/', 'a.md'])
+})
+
+test('ERR-002 a tela inicial não pisca ao abrir a pasta lembrada', async ({ page }) => {
+  await abrir(page, { 'a.md': FLUXO })
+  await page.addInitScript(() => {
+    new MutationObserver(() => { if (document.querySelector('.welcome')) document.documentElement.dataset.piscou = 'sim' })
+      .observe(document, { childList: true, subtree: true })
+  })
+  await page.reload()
+  await expect(linha(page, 'a')).toBeVisible()
+  await expect(page.locator('html')).not.toHaveAttribute('data-piscou')
+})
+
+test('ERR-003 Esc desfaz o nó criado por engano e volta ao anterior', async ({ page }) => {
+  await abrir(page, { 'fluxo.md': FLUXO })
+  await linha(page, 'fluxo').locator('.name').click()
+  await page.locator('.node').click()
+  await page.keyboard.press('Alt+KeyC')
+  await expect(page.locator('.node')).toHaveCount(2)
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.node')).toHaveCount(1)
+  await page.keyboard.press('Alt+KeyP') // o próximo sai ligado ao nó anterior
+  await expect(page.locator('.node')).toHaveCount(2)
+  await expect(page.locator('g.edge')).toHaveCount(1)
+})
+
+test('ERR-004 a logo não mostra pontinhos antes de ser escrita', async ({ page }) => {
+  await page.goto('/')
+  const logo = page.locator('.wordmark')
+  await expect(logo).toBeVisible()
+  // congela tudo no primeiro instante; sem os traços, a imagem tem que ser a mesma
+  await logo.evaluate((svg) => {
+    for (const a of document.getAnimations()) {
+      a.pause()
+      const el = (a.effect as KeyframeEffect).target!
+      if (svg.contains(el)) a.currentTime = 0
+      else a.finish()
+    }
+  })
+  const inicio = await logo.screenshot({ animations: 'allow' })
+  await logo.evaluate((svg) => svg.querySelectorAll('path').forEach((p) => { p.style.visibility = 'hidden' }))
+  expect(inicio.equals(await logo.screenshot({ animations: 'allow' }))).toBe(true)
+})
+
+test('ERR-005 pasta recolhida continua recolhida ao ser renomeada', async ({ page }) => {
+  await abrir(page, { 'Projeto/a.md': FLUXO })
+  await linha(page, 'Projeto').locator('.name').click()
+  await linha(page, 'Projeto').locator('.name').click()
+  await page.getByRole('button', { name: 'Renomear Projeto' }).click()
+  await responder(page, 'Novo')
+  await expect(linha(page, 'Novo')).toBeVisible()
+  await expect(linha(page, 'a')).toHaveCount(0)
+})

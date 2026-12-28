@@ -13,7 +13,7 @@ import type { FlowDoc } from './model.ts'
 import { ACTIONS, comboOf, loadCombos, saveCombos, showCombo } from './shortcuts.ts'
 import type { Combos } from './shortcuts.ts'
 import {
-  browserFolder, canPickFolder, countFiles, createFile, exists, findItem, hasAccess, lastFolder, nameError, pickFolder, readTree, rememberFolder,
+  browserFolder, canMove, canPickFolder, countFiles, createFile, exists, findItem, hasAccess, lastFolder, moveItem, nameError, pickFolder, readTree, rememberFolder,
   renameItem, Saver,
 } from './storage.ts'
 import type { DirItem, FileItem, Item, SaveStatus } from './storage.ts'
@@ -151,27 +151,42 @@ export function App() {
     return (await exists(dir, v + suffix)) ? 'Já existe um item com este nome aqui.' : null
   }
 
+  const holdsOpen = (item: Item) => open !== null && (open.path === item.path || open.path.startsWith(`${item.path}/`))
+
+  /** Algo mudou de lugar no disco: relê a árvore e leva junto a pasta selecionada, as recolhidas e o arquivo aberto. */
+  async function follow(from: string, to: string) {
+    const now = (path: string) => (path === from || path.startsWith(`${from}/`) ? to + path.slice(from.length) : path)
+    const tree = await readTree(root!.handle)
+    setRoot(tree)
+    setFolder(now)
+    setCollapsed((c) => new Set([...c].map(now)))
+    if (!open || now(open.path) === open.path) return
+    const item = findItem(tree, now(open.path))
+    if (item?.kind === 'file') await openFile(item)
+  }
+
+  async function move(item: Item, dest: DirItem) {
+    if (!canMove(item, dest)) return
+    if (await exists(dest.handle, item.name)) return setToast(`Já existe “${item.name}” em “${dest.name}”. Nada foi movido.`)
+    if (holdsOpen(item) && !(await leave())) return
+    await moveItem(item, dest)
+    await follow(item.path, `${dest.path}/${item.name}`)
+  }
+
   async function fileAction(action: SidebarAction, item?: Item) {
     if (!root) return
     if (action === 'renomear' || action === 'excluir') {
       const target = item!
       const suffix = target.kind === 'file' ? target.name.slice(-3) : ''
       const label = target.kind === 'file' ? target.name.slice(0, -3) : target.name
-      const inside = open !== null && (open.path === target.path || open.path.startsWith(`${target.path}/`))
+      const inside = holdsOpen(target)
       const base = target.path.slice(0, target.path.lastIndexOf('/'))
 
       if (action === 'renomear') {
         const name = await ask({ title: `Renomear “${label}”`, initial: label, confirm: 'Renomear', validate: freeName(target.parent!, suffix, label) })
         if (name === null || name === label || (inside && !(await leave()))) return
         await renameItem(target, name + suffix)
-        const moved = `${base}/${name}${suffix}`
-        const tree = await readTree(root.handle)
-        setRoot(tree)
-        if (folder === target.path || folder.startsWith(`${target.path}/`)) setFolder(moved + folder.slice(target.path.length))
-        if (inside) {
-          const now = findItem(tree, moved + open.path.slice(target.path.length))
-          if (now?.kind === 'file') await openFile(now)
-        }
+        await follow(target.path, `${base}/${name}${suffix}`)
         return
       }
       const n = target.kind === 'dir' ? await countFiles(target.handle) : 0
@@ -326,6 +341,7 @@ export function App() {
                 }}
                 onFile={(item) => { if (item.path !== open?.path) void guard(async () => { if (item.kind === 'file' && (await leave())) await openFile(item) }) }}
                 onAction={(a, item) => void guard(() => fileAction(a, item))}
+                onMove={(item, dest) => void guard(() => move(item, dest))}
                 onSwitchFolder={() => void choose()} />
             )}
             <main>

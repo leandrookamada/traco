@@ -67,6 +67,7 @@ const FIXED = [
   ['Ctrl + roda do mouse', 'Zoom'],
   ['Arrastar no vazio', 'Selecionar uma área para mover ou apagar tudo junto'],
   ['Shift + arrastar', 'Somar outra área à seleção'],
+  ['Arrastar na lista de arquivos', 'Mover o arquivo ou a pasta para outra pasta'],
   ['Arrastar com o botão direito', 'Mover o quadro (ou use a roda do mouse)'],
 ]
 

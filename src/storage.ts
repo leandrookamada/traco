@@ -113,26 +113,33 @@ async function copyDir(from: FileSystemDirectoryHandle, to: FileSystemDirectoryH
   }
 }
 
-/** A API não tem "renomear" para pastas: copia tudo e só então apaga o original. */
-async function moveTo(parent: FileSystemDirectoryHandle, kind: Item['kind'], from: string, to: string): Promise<void> {
+/** A API não tem "renomear" nem "mover" para pastas: copia tudo e só então apaga o original.
+ * O nome `to` precisa estar livre em `dest`: se a cópia falha, o que houver lá é apagado. */
+async function moveTo(kind: Item['kind'], parent: FileSystemDirectoryHandle, from: string, dest: FileSystemDirectoryHandle, to: string): Promise<void> {
   try {
-    if (kind === 'dir') await copyDir(await parent.getDirectoryHandle(from), await parent.getDirectoryHandle(to, { create: true }))
-    else await writeText(await parent.getFileHandle(to, { create: true }), await (await parent.getFileHandle(from)).getFile())
+    if (kind === 'dir') await copyDir(await parent.getDirectoryHandle(from), await dest.getDirectoryHandle(to, { create: true }))
+    else await writeText(await dest.getFileHandle(to, { create: true }), await (await parent.getFileHandle(from)).getFile())
   } catch (e) {
-    await parent.removeEntry(to, { recursive: true }).catch(() => {})
+    await dest.removeEntry(to, { recursive: true }).catch(() => {})
     throw e
   }
   await parent.removeEntry(from, { recursive: true })
 }
+
+/** Mover para onde já está não muda nada, e copiar uma pasta para dentro dela mesma não teria fim. */
+export const canMove = (item: Item, dest: DirItem): boolean =>
+  dest.path !== item.path.slice(0, item.path.lastIndexOf('/')) && dest.path !== item.path && !dest.path.startsWith(`${item.path}/`)
+
+export const moveItem = (item: Item, dest: DirItem) => moveTo(item.kind, item.parent!, item.name, dest.handle, item.name)
 
 export async function renameItem(item: Item, to: string): Promise<void> {
   const parent = item.parent!
   if (item.name.toLowerCase() === to.toLowerCase()) {
     // no Windows e no macOS "Teste" e "teste" são o mesmo arquivo: passa por um nome temporário
     const temp = `${to}.renomeando-${Date.now()}`
-    await moveTo(parent, item.kind, item.name, temp)
-    await moveTo(parent, item.kind, temp, to)
-  } else await moveTo(parent, item.kind, item.name, to)
+    await moveTo(item.kind, parent, item.name, parent, temp)
+    await moveTo(item.kind, parent, temp, parent, to)
+  } else await moveTo(item.kind, parent, item.name, parent, to)
 }
 
 export async function countFiles(dir: FileSystemDirectoryHandle): Promise<number> {
