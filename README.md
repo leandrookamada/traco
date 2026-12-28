@@ -1,3 +1,5 @@
+<img src="public/logo.svg" alt="Traço" width="240">
+
 # Traço
 
 Editor web de fluxogramas e notas, feito para usar no teclado. Só React e TypeScript (o Vite serve para rodar e compilar). Não tem banco de dados nem servidor: os arquivos `.md` são gravados direto numa pasta do seu computador.
@@ -52,6 +54,8 @@ Os botões **PNG** e **SVG** baixam o quadro inteiro nas cores do tema atual. No
 - `src/geometry.ts`: tamanhos, setas e organização automática
 - `src/export.ts`: imagem PNG e SVG
 - `src/shortcuts.ts`: atalhos
+- `src/motion.ts`: animações do quadro (as demais ficam no fim de `src/styles.css`); respeitam a opção do sistema de reduzir movimento
+- `src/components/Logo.tsx`: a marca, também em `public/`
 - `src/components/FlowEditor.tsx`: o quadro
 
 ## Licença

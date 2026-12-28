@@ -2,6 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Ask, Shortcuts } from './components/Dialogs.tsx'
 import type { Question } from './components/Dialogs.tsx'
 import { FlowEditor } from './components/FlowEditor.tsx'
+import { Icon } from './components/Icon.tsx'
+import type { IconName } from './components/Icon.tsx'
+import { Mark, Wordmark } from './components/Logo.tsx'
 import { NoteEditor } from './components/NoteEditor.tsx'
 import { Sidebar } from './components/Sidebar.tsx'
 import type { SidebarAction } from './components/Sidebar.tsx'
@@ -24,6 +27,8 @@ let version = 0
 export function App() {
   const [root, setRoot] = useState<DirItem | null>(null)
   const [previous, setPrevious] = useState<FileSystemDirectoryHandle | null>(null)
+  /** Já se sabe se há uma pasta lembrada? Antes disso a tela inicial não aparece, para não piscar. */
+  const [ready, setReady] = useState(false)
   const [folder, setFolder] = useState('')
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const [open, setOpen] = useState<Open | null>(null)
@@ -124,10 +129,14 @@ export function App() {
 
   useEffect(() => {
     void guard(async () => {
-      const handle = await lastFolder()
-      if (!handle) return
-      if (await hasAccess(handle, false)) await mount(handle).catch(() => setPrevious(null))
-      else setPrevious(handle)
+      try {
+        const handle = await lastFolder()
+        if (!handle) return
+        if (await hasAccess(handle, false)) await mount(handle).catch(() => setPrevious(null))
+        else setPrevious(handle)
+      } finally {
+        setReady(true)
+      }
     })
   }, [])
 
@@ -277,8 +286,9 @@ export function App() {
   const changeCombos = useCallback((c: Combos) => { setCombos(c); saveCombos(c) }, [])
   const tip = (id: 'novoFluxo' | 'novaNota' | 'novaPasta') => `${ACTIONS.find((a) => a.id === id)!.name} (${showCombo(combos[id])})`
   const themeButton = (
-    <button title={`Fundo branco / preto (${showCombo(combos.tema)})`} onClick={() => setTheme(theme === 'escuro' ? 'claro' : 'escuro')}>
-      {theme === 'escuro' ? 'Fundo branco' : 'Fundo preto'}
+    <button className="square" aria-label={theme === 'escuro' ? 'Usar fundo branco' : 'Usar fundo preto'} title={`Fundo branco / preto (${showCombo(combos.tema)})`}
+      onClick={() => setTheme(theme === 'escuro' ? 'claro' : 'escuro')}>
+      <Icon key={theme} name={theme === 'escuro' ? 'sol' : 'lua'} className="redraw" />
     </button>
   )
 
@@ -287,14 +297,15 @@ export function App() {
       {root ? (
         <>
           <header className="top">
-            <button aria-label={sidebar ? 'Esconder arquivos' : 'Mostrar arquivos'} aria-expanded={sidebar} onClick={() => setSidebar(!sidebar)}>☰</button>
+            <Mark />
+            <button className="square" aria-label={sidebar ? 'Esconder arquivos' : 'Mostrar arquivos'} aria-expanded={sidebar} onClick={() => setSidebar(!sidebar)}><Icon name="arquivos" /></button>
             <div className="crumbs">
               {open ? <><span className="faint">{open.path.split('/').slice(1, -1).map((p) => `${p} / `).join('')}</span><strong>{open.name}</strong></> : <strong>Traço</strong>}
             </div>
-            {open && <span className={`status ${status}`} role="status">{STATUS[status]}</span>}
+            {open && <span className={`status ${status}`} role="status">{status === 'salvo' ? <Icon name="certo" className="redraw" /> : <i className="dot" />}{STATUS[status]}</span>}
             <span className="grow" />
-            {open?.flow && <button aria-pressed={code} title={`Ver o Markdown (${showCombo(combos.codigo)})`} onClick={() => setCode(!code)}>Markdown</button>}
-            <button onClick={() => setHelp(true)}>Atalhos</button>
+            {open?.flow && <button aria-pressed={code} title={`Ver o Markdown (${showCombo(combos.codigo)})`} onClick={() => setCode(!code)}><Icon name="codigo" /><span className="text">Markdown</span></button>}
+            <button onClick={() => setHelp(true)}><Icon name="teclado" /><span className="text">Atalhos</span></button>
             {themeButton}
           </header>
           {(status === 'conflito' || status === 'erro') && open && (
@@ -324,7 +335,7 @@ export function App() {
                   <p>Pastas e arquivos criados aqui aparecem de verdade em “{root.name}”.</p>
                   <div className="choices">
                     {(['novaPasta', 'novoFluxo', 'novaNota'] as const).map((id) => (
-                      <button key={id} onClick={() => void guard(() => fileAction(id))}>{ACTIONS.find((a) => a.id === id)!.name}<kbd>{showCombo(combos[id])}</kbd></button>
+                      <button key={id} onClick={() => void guard(() => fileAction(id))}><Icon name={{ novaPasta: 'dir', novoFluxo: 'flow', novaNota: 'note' }[id] as IconName} />{ACTIONS.find((a) => a.id === id)!.name}<kbd>{showCombo(combos[id])}</kbd></button>
                     ))}
                   </div>
                 </div>
@@ -335,10 +346,11 @@ export function App() {
             </main>
           </div>
         </>
-      ) : (
+      ) : ready && (
         <div className="welcome">
           <div className="welcome-theme">{themeButton}</div>
-          <h1>Traço</h1>
+          <div className="intro">
+          <h1 aria-label="Traço"><Wordmark /></h1>
           <p className="lead">Fluxogramas e notas feitos no teclado, gravados como arquivos <code>.md</code> numa pasta sua.</p>
           {canPickFolder() ? <>
             {previous && <button className="primary big" onClick={() => void resume()}>Continuar em “{previous.name}”</button>}
@@ -348,6 +360,7 @@ export function App() {
             <button className="primary big" onClick={() => void choose()}>Usar o armazenamento do navegador</button>
             <p className="faint">Este navegador não grava em pastas do computador. Para ter os arquivos .md numa pasta de verdade, abra no Chrome ou no Edge. Aqui, eles somem se você limpar os dados do navegador.</p>
           </>}
+          </div>
         </div>
       )}
       {question && <Ask q={question.q} onDone={question.done} />}
