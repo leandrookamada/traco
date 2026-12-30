@@ -2,6 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Ask, Shortcuts } from './components/Dialogs.tsx'
 import type { Question } from './components/Dialogs.tsx'
 import { FlowEditor } from './components/FlowEditor.tsx'
+import { Icon } from './components/Icon.tsx'
+import type { IconName } from './components/Icon.tsx'
+import { Mark, Wordmark } from './components/Logo.tsx'
 import { NoteEditor } from './components/NoteEditor.tsx'
 import { Sidebar } from './components/Sidebar.tsx'
 import type { SidebarAction } from './components/Sidebar.tsx'
@@ -10,7 +13,7 @@ import type { FlowDoc } from './model.ts'
 import { ACTIONS, comboOf, loadCombos, saveCombos, showCombo } from './shortcuts.ts'
 import type { Combos } from './shortcuts.ts'
 import {
-  browserFolder, canPickFolder, countFiles, createFile, exists, findItem, hasAccess, lastFolder, nameError, pickFolder, readTree, rememberFolder,
+  browserFolder, canMove, canPickFolder, countFiles, createFile, exists, findItem, hasAccess, lastFolder, moveItem, nameError, pickFolder, readTree, rememberFolder,
   renameItem, Saver,
 } from './storage.ts'
 import type { DirItem, FileItem, Item, SaveStatus } from './storage.ts'
@@ -24,6 +27,8 @@ let version = 0
 export function App() {
   const [root, setRoot] = useState<DirItem | null>(null)
   const [previous, setPrevious] = useState<FileSystemDirectoryHandle | null>(null)
+  /** Já se sabe se há uma pasta lembrada? Antes disso a tela inicial não aparece, para não piscar. */
+  const [ready, setReady] = useState(false)
   const [folder, setFolder] = useState('')
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const [open, setOpen] = useState<Open | null>(null)
@@ -37,6 +42,8 @@ export function App() {
   const [toast, setToast] = useState<string | null>(null)
   const saver = useRef<Saver | null>(null)
   const busy = useRef(false)
+  /** Releitura da pasta em andamento, ao voltar para a janela. */
+  const syncing = useRef<Promise<void> | null>(null)
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -51,17 +58,21 @@ export function App() {
   const ask = (q: Question) => new Promise<string | null>((resolve) =>
     setQuestion({ q, done: (v) => { setQuestion(null); resolve(v) } }))
 
-  /** Uma operação de arquivo por vez, com erro mostrado ao usuário. */
+  function report(e: unknown) {
+    if ((e as DOMException).name === 'AbortError') return
+    console.error(e)
+    setToast(`Não deu certo: ${(e as Error).message}`)
+  }
+
+  /** Uma operação de arquivo por vez, com erro mostrado ao usuário. Espera a releitura da pasta, para o clique não se perder. */
   async function guard(job: () => Promise<void>) {
     if (busy.current) return
     busy.current = true
     try {
+      await syncing.current
       await job()
     } catch (e) {
-      if ((e as DOMException).name !== 'AbortError') {
-        console.error(e)
-        setToast(`Não deu certo: ${(e as Error).message}`)
-      }
+      report(e)
     } finally {
       busy.current = false
     }
@@ -124,10 +135,14 @@ export function App() {
 
   useEffect(() => {
     void guard(async () => {
-      const handle = await lastFolder()
-      if (!handle) return
-      if (await hasAccess(handle, false)) await mount(handle).catch(() => setPrevious(null))
-      else setPrevious(handle)
+      try {
+        const handle = await lastFolder()
+        if (!handle) return
+        if (await hasAccess(handle, false)) await mount(handle).catch(() => setPrevious(null))
+        else setPrevious(handle)
+      } finally {
+        setReady(true)
+      }
     })
   }, [])
 
@@ -142,27 +157,42 @@ export function App() {
     return (await exists(dir, v + suffix)) ? 'Já existe um item com este nome aqui.' : null
   }
 
+  const holdsOpen = (item: Item) => open !== null && (open.path === item.path || open.path.startsWith(`${item.path}/`))
+
+  /** Algo mudou de lugar no disco: relê a árvore e leva junto a pasta selecionada, as recolhidas e o arquivo aberto. */
+  async function follow(from: string, to: string) {
+    const now = (path: string) => (path === from || path.startsWith(`${from}/`) ? to + path.slice(from.length) : path)
+    const tree = await readTree(root!.handle)
+    setRoot(tree)
+    setFolder(now)
+    setCollapsed((c) => new Set([...c].map(now)))
+    if (!open || now(open.path) === open.path) return
+    const item = findItem(tree, now(open.path))
+    if (item?.kind === 'file') await openFile(item)
+  }
+
+  async function move(item: Item, dest: DirItem) {
+    if (!canMove(item, dest)) return
+    if (await exists(dest.handle, item.name)) return setToast(`Já existe “${item.name}” em “${dest.name}”. Nada foi movido.`)
+    if (holdsOpen(item) && !(await leave())) return
+    await moveItem(item, dest)
+    await follow(item.path, `${dest.path}/${item.name}`)
+  }
+
   async function fileAction(action: SidebarAction, item?: Item) {
     if (!root) return
     if (action === 'renomear' || action === 'excluir') {
       const target = item!
       const suffix = target.kind === 'file' ? target.name.slice(-3) : ''
       const label = target.kind === 'file' ? target.name.slice(0, -3) : target.name
-      const inside = open !== null && (open.path === target.path || open.path.startsWith(`${target.path}/`))
+      const inside = holdsOpen(target)
       const base = target.path.slice(0, target.path.lastIndexOf('/'))
 
       if (action === 'renomear') {
         const name = await ask({ title: `Renomear “${label}”`, initial: label, confirm: 'Renomear', validate: freeName(target.parent!, suffix, label) })
         if (name === null || name === label || (inside && !(await leave()))) return
         await renameItem(target, name + suffix)
-        const moved = `${base}/${name}${suffix}`
-        const tree = await readTree(root.handle)
-        setRoot(tree)
-        if (folder === target.path || folder.startsWith(`${target.path}/`)) setFolder(moved + folder.slice(target.path.length))
-        if (inside) {
-          const now = findItem(tree, moved + open.path.slice(target.path.length))
-          if (now?.kind === 'file') await openFile(now)
-        }
+        await follow(target.path, `${base}/${name}${suffix}`)
         return
       }
       const n = target.kind === 'dir' ? await countFiles(target.handle) : 0
@@ -215,8 +245,8 @@ export function App() {
   })
 
   async function onFocus() {
-    if (!root || busy.current) return
-    await guard(async () => {
+    if (!root || busy.current || syncing.current) return
+    const sync = async () => {
       const tree = await readTree(root.handle)
       setRoot(tree)
       const current = saver.current
@@ -226,7 +256,9 @@ export function App() {
         show(item, text)
         setToast('O arquivo foi alterado fora daqui e foi recarregado.')
       }
-    })
+    }
+    syncing.current = sync().catch(report).finally(() => { syncing.current = null })
+    await syncing.current
   }
 
   /* ---------- atalhos gerais ---------- */
@@ -277,8 +309,9 @@ export function App() {
   const changeCombos = useCallback((c: Combos) => { setCombos(c); saveCombos(c) }, [])
   const tip = (id: 'novoFluxo' | 'novaNota' | 'novaPasta') => `${ACTIONS.find((a) => a.id === id)!.name} (${showCombo(combos[id])})`
   const themeButton = (
-    <button title={`Fundo branco / preto (${showCombo(combos.tema)})`} onClick={() => setTheme(theme === 'escuro' ? 'claro' : 'escuro')}>
-      {theme === 'escuro' ? 'Fundo branco' : 'Fundo preto'}
+    <button className="square" aria-label={theme === 'escuro' ? 'Usar fundo branco' : 'Usar fundo preto'} title={`Fundo branco / preto (${showCombo(combos.tema)})`}
+      onClick={() => setTheme(theme === 'escuro' ? 'claro' : 'escuro')}>
+      <Icon key={theme} name={theme === 'escuro' ? 'sol' : 'lua'} className="redraw" />
     </button>
   )
 
@@ -287,14 +320,15 @@ export function App() {
       {root ? (
         <>
           <header className="top">
-            <button aria-label={sidebar ? 'Esconder arquivos' : 'Mostrar arquivos'} aria-expanded={sidebar} onClick={() => setSidebar(!sidebar)}>☰</button>
+            <Mark />
+            <button className="square" aria-label={sidebar ? 'Esconder arquivos' : 'Mostrar arquivos'} aria-expanded={sidebar} onClick={() => setSidebar(!sidebar)}><Icon name="arquivos" /></button>
             <div className="crumbs">
               {open ? <><span className="faint">{open.path.split('/').slice(1, -1).map((p) => `${p} / `).join('')}</span><strong>{open.name}</strong></> : <strong>Traço</strong>}
             </div>
-            {open && <span className={`status ${status}`} role="status">{STATUS[status]}</span>}
+            {open && <span className={`status ${status}`} role="status">{status === 'salvo' ? <Icon name="certo" className="redraw" /> : <i className="dot" />}{STATUS[status]}</span>}
             <span className="grow" />
-            {open?.flow && <button aria-pressed={code} title={`Ver o Markdown (${showCombo(combos.codigo)})`} onClick={() => setCode(!code)}>Markdown</button>}
-            <button onClick={() => setHelp(true)}>Atalhos</button>
+            {open?.flow && <button aria-pressed={code} title={`Ver o Markdown (${showCombo(combos.codigo)})`} onClick={() => setCode(!code)}><Icon name="codigo" /><span className="text">Markdown</span></button>}
+            <button onClick={() => setHelp(true)}><Icon name="teclado" /><span className="text">Atalhos</span></button>
             {themeButton}
           </header>
           {(status === 'conflito' || status === 'erro') && open && (
@@ -315,6 +349,7 @@ export function App() {
                 }}
                 onFile={(item) => { if (item.path !== open?.path) void guard(async () => { if (item.kind === 'file' && (await leave())) await openFile(item) }) }}
                 onAction={(a, item) => void guard(() => fileAction(a, item))}
+                onMove={(item, dest) => void guard(() => move(item, dest))}
                 onSwitchFolder={() => void choose()} />
             )}
             <main>
@@ -324,7 +359,7 @@ export function App() {
                   <p>Pastas e arquivos criados aqui aparecem de verdade em “{root.name}”.</p>
                   <div className="choices">
                     {(['novaPasta', 'novoFluxo', 'novaNota'] as const).map((id) => (
-                      <button key={id} onClick={() => void guard(() => fileAction(id))}>{ACTIONS.find((a) => a.id === id)!.name}<kbd>{showCombo(combos[id])}</kbd></button>
+                      <button key={id} onClick={() => void guard(() => fileAction(id))}><Icon name={{ novaPasta: 'dir', novoFluxo: 'flow', novaNota: 'note' }[id] as IconName} />{ACTIONS.find((a) => a.id === id)!.name}<kbd>{showCombo(combos[id])}</kbd></button>
                     ))}
                   </div>
                 </div>
@@ -335,10 +370,11 @@ export function App() {
             </main>
           </div>
         </>
-      ) : (
+      ) : ready && (
         <div className="welcome">
           <div className="welcome-theme">{themeButton}</div>
-          <h1>Traço</h1>
+          <div className="intro">
+          <h1 aria-label="Traço"><Wordmark /></h1>
           <p className="lead">Fluxogramas e notas feitos no teclado, gravados como arquivos <code>.md</code> numa pasta sua.</p>
           {canPickFolder() ? <>
             {previous && <button className="primary big" onClick={() => void resume()}>Continuar em “{previous.name}”</button>}
@@ -348,6 +384,7 @@ export function App() {
             <button className="primary big" onClick={() => void choose()}>Usar o armazenamento do navegador</button>
             <p className="faint">Este navegador não grava em pastas do computador. Para ter os arquivos .md numa pasta de verdade, abra no Chrome ou no Edge. Aqui, eles somem se você limpar os dados do navegador.</p>
           </>}
+          </div>
         </div>
       )}
       {question && <Ask q={question.q} onDone={question.done} />}

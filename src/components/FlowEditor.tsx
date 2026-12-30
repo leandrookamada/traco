@@ -6,17 +6,21 @@ import {
 } from '../geometry.ts'
 import type { Pt } from '../geometry.ts'
 import { HELP } from '../help.ts'
+import { calm, ghost, GLIDE, keysOf, mixDoc, mixView, moved, places, progress } from '../motion.ts'
+import type { View } from '../motion.ts'
 import { parseFlow, pruneExtra, serializeFlow } from '../md.ts'
 import { ancestors, dropEmptyGroups, insert, nextId, NODE_TYPES, nodesIn, pick, usedIds } from '../model.ts'
 import type { Direction, FlowDoc, FlowNode, NodeType } from '../model.ts'
 import { ACTIONS, comboOf, showCombo } from '../shortcuts.ts'
 import type { Action, Combos } from '../shortcuts.ts'
+import { Icon } from './Icon.tsx'
 import { Markdown, toggleCheckbox } from './Markdown.tsx'
 import { Shape } from './Shape.tsx'
+import { Writing } from './Writing.tsx'
+import type { Field } from './Writing.tsx'
 
 /* Chaves de seleção: "n:id" nó, "e:id" seta, "k:id" nota, "g:id" grupo. */
 interface Editing { key: string; draft: string; isNew: boolean }
-interface View { x: number; y: number; z: number }
 type Drag =
   | { kind: 'pan'; start: Pt; view: View; clear: boolean }
   | { kind: 'move'; start: Pt; base: FlowDoc; key: string; additive: boolean; frame?: boolean }
@@ -77,6 +81,7 @@ interface Props {
 
 export function FlowEditor({ name, initial, combos, showCode, onCloseCode, onChange, onToast }: Props) {
   const stage = useRef<HTMLDivElement>(null)
+  const ghosts = useRef<HTMLDivElement>(null)
   const [, redraw] = useState(0)
   /* O estado fica em refs para que atalhos rápidos em sequência sempre leiam o valor mais novo. */
   const s = useRef({
@@ -93,9 +98,65 @@ export function FlowEditor({ name, initial, combos, showCode, onCloseCode, onCha
     box: null as { a: Pt; b: Pt } | null,
     /** Menu do botão direito, em pixels da janela. */
     menu: null as Pt | null,
+    /** Nó debaixo da seta que está sendo arrastada. */
+    over: null as string | null,
+    /** O que já estava no arquivo aberto: não é animado como novo. */
+    still: new Set<string>(),
+    /** Deslizamentos em andamento e o que está na tela neste instante. */
+    flow: null as { start: number; from: Map<string, Pt> } | null,
+    cam: null as { start: number; from: View } | null,
+    shown: new Map<string, Pt>(),
+    shownView: { x: 0, y: 0, z: 1 } as View,
+    raf: 0,
   }).current
-  if (!s.doc) s.doc = fillPositions(initial)
+  if (!s.doc) {
+    s.doc = fillPositions(initial)
+    s.still = new Set(keysOf(s.doc))
+  }
   const draw = () => redraw((n) => n + 1)
+
+  /* ---------- movimento ---------- */
+
+  function tick() {
+    const now = performance.now()
+    if (s.flow && now - s.flow.start >= GLIDE) s.flow = null
+    if (s.cam && now - s.cam.start >= GLIDE) s.cam = null
+    s.raf = s.flow || s.cam ? requestAnimationFrame(tick) : 0
+    draw()
+  }
+  const animate = () => { if (!s.raf) s.raf = requestAnimationFrame(tick) }
+  useEffect(() => () => { cancelAnimationFrame(s.raf); s.raf = 0 }, [])
+
+  /** Troca o documento: o que sai some no lugar, o que entra é desenhado e o que mudou de lugar desliza. */
+  function swap(next: FlowDoc) {
+    const quiet = calm()
+    const keep = new Set(keysOf(next))
+    for (const key of keysOf(s.doc)) {
+      if (keep.has(key)) continue
+      s.still.delete(key)
+      if (!quiet) ghost(stage.current!, ghosts.current!, key)
+    }
+    const from = moved(s.shown, next)
+    s.flow = from.size && !quiet ? { start: performance.now(), from } : null
+    if (s.flow) animate()
+    s.doc = next
+  }
+
+  /** Leva a câmera até `view` deslizando. */
+  function aim(view: View) {
+    if (view.x === s.view.x && view.y === s.view.y && view.z === s.view.z) return
+    s.view = view
+    if (calm()) return
+    s.cam = { start: performance.now(), from: s.shownView }
+    animate()
+  }
+
+  /** O usuário pegou no quadro: a câmera para onde está. */
+  function halt() {
+    if (s.cam) s.view = s.shownView
+    s.cam = null
+    s.flow = null
+  }
 
   /* ---------- documento e histórico ---------- */
 
@@ -107,7 +168,7 @@ export function FlowEditor({ name, initial, combos, showCode, onCloseCode, onCha
       s.past = [...s.past.slice(-199), s.doc]
       s.future = []
     }
-    s.doc = next
+    swap(next)
     save()
     draw()
   }
@@ -123,7 +184,7 @@ export function FlowEditor({ name, initial, combos, showCode, onCloseCode, onCha
     if (!target) return
     s[from] = s[from].slice(0, -1)
     s[to] = [...s[to], s.doc]
-    s.doc = target
+    swap(target)
     s.linking = null
     save()
     draw()
@@ -187,23 +248,29 @@ export function FlowEditor({ name, initial, combos, showCode, onCloseCode, onCha
     return { x: (e.clientX - r.left - s.view.x) / s.view.z, y: (e.clientY - r.top - s.view.y) / s.view.z }
   }
 
+  /** Com `at` (roda do mouse) o zoom é imediato; pelos botões e teclas ele desliza. */
   function zoom(factor: number, at?: Pt) {
+    if (at) halt()
     const r = rect()
     const p = at ?? { x: r.width / 2, y: r.height / 2 }
     const z = Math.min(MAX_Z, Math.max(MIN_Z, s.view.z * factor))
     const k = z / s.view.z
-    s.view = { z, x: p.x - (p.x - s.view.x) * k, y: p.y - (p.y - s.view.y) * k }
+    const view = { z, x: p.x - (p.x - s.view.x) * k, y: p.y - (p.y - s.view.y) * k }
+    if (at) s.view = view
+    else aim(view)
     draw()
   }
 
-  function fit() {
+  function fit(glide = true) {
     const r = rect()
     const b = bounds(s.doc)
-    if (!b) s.view = { x: r.width / 2, y: r.height / 3, z: 1 }
-    else {
+    let view = { x: r.width / 2, y: r.height / 3, z: 1 }
+    if (b) {
       const z = Math.max(MIN_Z, Math.min(1, (r.width - 120) / b.w, (r.height - 190) / b.h))
-      s.view = { z, x: r.width / 2 - (b.x + b.w / 2) * z, y: (r.height - 70) / 2 - (b.y + b.h / 2) * z }
+      view = { z, x: r.width / 2 - (b.x + b.w / 2) * z, y: (r.height - 70) / 2 - (b.y + b.h / 2) * z }
     }
+    if (glide) aim(view)
+    else s.view = view
     draw()
   }
 
@@ -211,14 +278,14 @@ export function FlowEditor({ name, initial, combos, showCode, onCloseCode, onCha
     const r = rect()
     const { z } = s.view
     const slide = (lo: number, hi: number, min: number, max: number) => (lo < min ? min - lo : hi > max ? max - hi : 0)
-    s.view = {
+    aim({
       z,
       x: s.view.x + slide((x - w / 2) * z + s.view.x, (x + w / 2) * z + s.view.x, 48, r.width - 48),
       y: s.view.y + slide((y - h / 2) * z + s.view.y, (y + h / 2) * z + s.view.y, 48, r.height - 140),
-    }
+    })
   }
 
-  useLayoutEffect(fit, [])
+  useLayoutEffect(() => fit(false), [])
 
   useEffect(() => {
     const el = stage.current!
@@ -233,6 +300,7 @@ export function FlowEditor({ name, initial, combos, showCode, onCloseCode, onCha
       } else {
         const dx = e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX
         const dy = e.shiftKey && !e.deltaX ? 0 : e.deltaY
+        halt()
         s.view = { ...s.view, x: s.view.x - dx * unit, y: s.view.y - dy * unit }
         draw()
       }
@@ -542,6 +610,7 @@ export function FlowEditor({ name, initial, combos, showCode, onCloseCode, onCha
     const t = e.target as Element
     if (t.closest('textarea, a, input, button') || s.drag) return
     finishEdit()
+    halt()
     const start = { x: e.clientX, y: e.clientY }
     s.moved = false
     const key = t.closest<HTMLElement>('[data-key]')?.dataset.key
@@ -605,6 +674,8 @@ export function FlowEditor({ name, initial, combos, showCode, onCloseCode, onCha
       draw()
     } else if (d.kind === 'link') {
       s.line = { from: d.from, to: toWorld(e) }
+      const key = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('[data-key]')?.dataset.key
+      s.over = key?.[0] === 'n' && key.slice(2) !== d.from ? key.slice(2) : null
       draw()
     } else {
       s.box = { a: toWorld({ clientX: d.start.x, clientY: d.start.y }), b: toWorld(e) }
@@ -647,6 +718,7 @@ export function FlowEditor({ name, initial, combos, showCode, onCloseCode, onCha
       else if (!s.moved) { s.sel = []; s.linking = null }
     }
     s.line = null
+    s.over = null
     s.box = null
     draw()
   }
@@ -665,8 +737,13 @@ export function FlowEditor({ name, initial, combos, showCode, onCloseCode, onCha
 
   /* ---------- desenho ---------- */
 
-  const { sel, editing, view, linking } = s
-  const doc = withDraft(s.doc, editing)
+  const { sel, editing, linking } = s
+  const view = s.shownView = s.cam ? mixView(s.cam.from, s.view, progress(s.cam.start)) : s.view
+  const target = withDraft(s.doc, editing)
+  const doc = s.flow ? mixDoc(target, s.flow.from, progress(s.flow.start)) : target
+  s.shown = places(doc)
+  /** Classes do item; `born` desenha o que foi criado agora. */
+  const look = (key: string, base: string) => `${base}${sel.includes(key) ? ' selected' : ''}${s.still.has(key) ? '' : ' born'}`
   const byId = new Map(doc.nodes.map((n) => [n.id, n]))
   const field = (key: string, multiline: boolean) => ({
     autoFocus: true,
@@ -682,6 +759,7 @@ export function FlowEditor({ name, initial, combos, showCode, onCloseCode, onCha
   })
   const frame = !editing && !linking && s.drag?.kind !== 'box' ? selectionFrame(doc) : null
   const line = s.line && byId.get(s.line.from)
+  const over = s.over && byId.get(s.over)
   const horizontal = doc.direction === 'LR' || doc.direction === 'RL'
   const grid = 24 * view.z * (view.z < 0.5 ? 4 : 1)
 
@@ -700,11 +778,11 @@ export function FlowEditor({ name, initial, combos, showCode, onCloseCode, onCha
             const key = `g:${id}`
             const t = wrapText(label)
             return (
-              <div key={id} data-key={key} className={sel.includes(key) ? 'group selected' : 'group'}
+              <div key={id} data-key={key} className={look(key, 'group')}
                 style={{ left: b.x - b.w / 2, top: b.y - b.h / 2, width: b.w, height: b.h }}>
                 <div className="group-title" title="Dois cliques para renomear" style={{ height: t.h + 10 }}>
                   {editing?.key === key
-                    ? <textarea {...field(key, false)} aria-label="Título do grupo" placeholder="Título" style={{ width: Math.max(80, t.w + 4), height: t.h }} />
+                    ? <Writing text={label} min={80} field={{ ...field(key, false), 'aria-label': 'Título do grupo', placeholder: 'Título' }} />
                     : t.lines.join('\n')}
                 </div>
               </div>
@@ -716,19 +794,19 @@ export function FlowEditor({ name, initial, combos, showCode, onCloseCode, onCha
               const pts = route(byId.get(e.from)!, byId.get(e.to)!, doc.direction, doc.nodes)
               const d = pathOf(pts)
               return (
-                <g key={e.id} data-key={`e:${e.id}`} className={sel.includes(`e:${e.id}`) ? 'edge selected' : 'edge'}>
+                <g key={e.id} data-key={`e:${e.id}`} className={look(`e:${e.id}`, 'edge')}>
                   <path className="hit" d={d} />
-                  <path className="wire" d={d} strokeDasharray={e.op.includes('.') ? '5 5' : undefined} strokeWidth={e.op.includes('=') ? 3.5 : undefined} />
+                  <path className={e.op.includes('.') ? 'wire' : 'wire solid'} pathLength={e.op.includes('.') ? undefined : 1} d={d} strokeDasharray={e.op.includes('.') ? '5 5' : undefined} strokeWidth={e.op.includes('=') ? 3.5 : undefined} />
                   {e.op.endsWith('>') && <polygon points={arrowHead(pts)} />}
                 </g>
               )
             })}
-            {line && <path className="wire draft" d={`M${line.x} ${line.y}L${s.line!.to.x} ${s.line!.to.y}`} />}
+            {line && <path className="wire draft" d={over ? pathOf(route(line, over, doc.direction, doc.nodes)) : `M${line.x} ${line.y}L${s.line!.to.x} ${s.line!.to.y}`} />}
           </svg>
           {doc.notes.map((k) => {
             const key = `k:${k.id}`
             return (
-              <div key={k.id} data-key={key} className={sel.includes(key) ? 'sticky selected' : 'sticky'}
+              <div key={k.id} data-key={key} className={look(key, 'sticky')}
                 style={{ left: k.x, top: k.y, width: k.w, height: k.h }}>
                 {editing?.key === key
                   ? <textarea key={key} {...field(key, true)} placeholder="Escreva em Markdown…" aria-label="Texto da nota" />
@@ -741,7 +819,7 @@ export function FlowEditor({ name, initial, combos, showCode, onCloseCode, onCha
               </div>
             )
           })}
-          {doc.nodes.map((n) => <NodeView key={n.id} node={n} selected={sel.includes(`n:${n.id}`)} source={linking === n.id}
+          {doc.nodes.map((n) => <NodeView key={n.id} node={n} className={`${look(`n:${n.id}`, n.type)}${linking === n.id || s.over === n.id ? ' source' : ''}`}
             field={editing?.key === `n:${n.id}` ? field(`n:${n.id}`, false) : null} />)}
           {doc.edges.map((e) => {
             const key = `e:${e.id}`
@@ -750,13 +828,14 @@ export function FlowEditor({ name, initial, combos, showCode, onCloseCode, onCha
             const p = labelPoint(route(byId.get(e.from)!, byId.get(e.to)!, doc.direction, doc.nodes))
             const t = wrapText(e.label)
             return (
-              <div key={e.id} data-key={key} className={sel.includes(key) ? 'edge-label selected' : 'edge-label'} style={{ left: p.x, top: p.y }}>
+              <div key={e.id} data-key={key} className={look(key, 'edge-label')} style={{ left: p.x, top: p.y }}>
                 {isEditing
-                  ? <textarea {...field(key, false)} aria-label="Texto da seta" style={{ width: Math.max(48, t.w + 4), height: t.h }} />
+                  ? <Writing text={e.label} min={48} field={{ ...field(key, false), 'aria-label': 'Texto da seta' }} />
                   : t.lines.join('\n')}
               </div>
             )
           })}
+          <div ref={ghosts} aria-hidden="true" />
           {s.box && <div className="marquee" style={{
             left: Math.min(s.box.a.x, s.box.b.x), top: Math.min(s.box.a.y, s.box.b.y),
             width: Math.abs(s.box.a.x - s.box.b.x), height: Math.abs(s.box.a.y - s.box.b.y),
@@ -776,19 +855,27 @@ export function FlowEditor({ name, initial, combos, showCode, onCloseCode, onCha
 
       <Toolbar combos={combos} run={run} />
 
-      <div className="zoom" role="group" aria-label="Zoom e histórico">
-        <button aria-label="Desfazer" title="Desfazer (Ctrl + Z)" disabled={!s.past.length} onClick={() => travel('past', 'future')}>↶</button>
-        <button aria-label="Refazer" title="Refazer (Ctrl + Shift + Z)" disabled={!s.future.length} onClick={() => travel('future', 'past')}>↷</button>
-        <button title={`Organizar tudo (${showCombo(combos.organizar)})`} onClick={() => run('organizar')}>Organizar</button>
-        {sel.some((k) => k[0] === 'g')
-          ? <button title={`Desagrupar (${showCombo(combos.desagrupar)})`} onClick={() => run('desagrupar')}>Desagrupar</button>
-          : <button title={`Agrupar os nós selecionados (${showCombo(combos.agrupar)})`} onClick={() => run('agrupar')}>Agrupar</button>}
-        <button title={`Mudar para ${horizontal ? 'vertical' : 'horizontal'} e reorganizar (${showCombo(combos.direcao)})`} onClick={() => run('direcao')}>{horizontal ? '→ Horizontal' : '↓ Vertical'}</button>
-        <button title={`Baixar imagem PNG (${showCombo(combos.imagem)})`} onClick={() => download('png')}>PNG</button>
-        <button title="Baixar imagem SVG" onClick={() => download('svg')}>SVG</button>
-        <button aria-label="Diminuir zoom" onClick={() => zoom(1 / 1.2)}>−</button>
-        <button className="percent" title={`Ver tudo (${showCombo(combos.enquadrar)})`} onClick={fit}>{Math.round(view.z * 100)}%</button>
-        <button aria-label="Aumentar zoom" onClick={() => zoom(1.2)}>+</button>
+      <div className="bars">
+        <div className="bar" role="group" aria-label="Histórico e organização">
+          <button className="square" aria-label="Desfazer" title="Desfazer (Ctrl + Z)" disabled={!s.past.length} onClick={() => travel('past', 'future')}><Icon name="desfazer" /></button>
+          <button className="square" aria-label="Refazer" title="Refazer (Ctrl + Shift + Z)" disabled={!s.future.length} onClick={() => travel('future', 'past')}><Icon name="refazer" /></button>
+          <hr />
+          <button title={`Organizar tudo (${showCombo(combos.organizar)})`} onClick={() => run('organizar')}><Icon name="organizar" /><span className="text">Organizar</span></button>
+          {sel.some((k) => k[0] === 'g')
+            ? <button title={`Desagrupar (${showCombo(combos.desagrupar)})`} onClick={() => run('desagrupar')}><Icon name="agrupar" /><span className="text">Desagrupar</span></button>
+            : <button title={`Agrupar os nós selecionados (${showCombo(combos.agrupar)})`} onClick={() => run('agrupar')}><Icon name="agrupar" /><span className="text">Agrupar</span></button>}
+          <button title={`Mudar para ${horizontal ? 'vertical' : 'horizontal'} e reorganizar (${showCombo(combos.direcao)})`} onClick={() => run('direcao')}>
+            <Icon key={String(horizontal)} name={horizontal ? 'horizontal' : 'vertical'} className="redraw" /><span className="text">{horizontal ? 'Horizontal' : 'Vertical'}</span>
+          </button>
+        </div>
+        <div className="bar" role="group" aria-label="Imagem e zoom">
+          <button title={`Baixar imagem PNG (${showCombo(combos.imagem)})`} onClick={() => download('png')}><Icon name="baixar" />PNG</button>
+          <button title="Baixar imagem SVG" onClick={() => download('svg')}><Icon name="baixar" />SVG</button>
+          <hr />
+          <button className="square" aria-label="Diminuir zoom" onClick={() => zoom(1 / 1.2)}><Icon name="menos" /></button>
+          <button className="percent" title={`Ver tudo (${showCombo(combos.enquadrar)})`} onClick={() => fit()}>{Math.round(view.z * 100)}%</button>
+          <button className="square" aria-label="Aumentar zoom" onClick={() => zoom(1.2)}><Icon name="mais" /></button>
+        </div>
       </div>
       </div>
 
@@ -797,17 +884,15 @@ export function FlowEditor({ name, initial, combos, showCode, onCloseCode, onCha
   )
 }
 
-type Field = React.TextareaHTMLAttributes<HTMLTextAreaElement>
-
-function NodeView({ node, selected, source, field }: { node: FlowNode; selected: boolean; source: boolean; field: Field | null }) {
+function NodeView({ node, className, field }: { node: FlowNode; className: string; field: Field | null }) {
   const { w, h } = nodeSize(node.type, node.label)
   const t = wrapText(node.label)
   return (
-    <div data-key={`n:${node.id}`} className={`node ${node.type}${selected ? ' selected' : ''}${source ? ' source' : ''}`}
+    <div data-key={`n:${node.id}`} className={`node ${className}`}
       style={{ left: node.x - w / 2, top: node.y - h / 2, width: w, height: h }}>
       <Shape type={node.type} w={w} h={h} />
       {field
-        ? <textarea {...field} aria-label="Texto do nó" style={{ width: Math.max(32, t.w + 4), height: t.h }} />
+        ? <Writing text={node.label} min={32} field={{ ...field, 'aria-label': 'Texto do nó' }} />
         : <span className="label" style={{ lineHeight: `${LINE}px` }}>{t.lines.join('\n')}</span>}
       {(['t', 'r', 'b', 'l'] as const).map((side) => <i key={side} className={`port ${side}`} data-link title="Arraste para ligar" />)}
     </div>
@@ -844,7 +929,7 @@ function Toolbar({ combos, run }: { combos: Combos; run: (action: Action) => voi
           </button>
         ))}
       </div>
-      {tip && <ToolTip id={tip.tool.id} name={tip.tool.name} combo={combos[tip.tool.id]} left={tip.left} bottom={tip.bottom} />}
+      {tip && <ToolTip key={tip.tool.id} id={tip.tool.id} name={tip.tool.name} combo={combos[tip.tool.id]} left={tip.left} bottom={tip.bottom} />}
     </>
   )
 }
@@ -860,7 +945,7 @@ function ToolTip({ id, name, combo, left, bottom }: { id: NodeType | 'nota'; nam
         {id === 'nota' || !size
           ? <span className="tip-note">{sample}</span>
           : <div style={{ position: 'relative', width: size.w, height: size.h }}>
-              <NodeView node={{ id: 'exemplo', type: id, label: sample, x: size.w / 2, y: size.h / 2 }} selected={false} source={false} field={null} />
+              <NodeView node={{ id: 'exemplo', type: id, label: sample, x: size.w / 2, y: size.h / 2 }} className={`${id} born`} field={null} />
             </div>}
       </div>
       <p><b>Exemplo:</b> {use}</p>
@@ -926,7 +1011,7 @@ function CodePanel({ doc, onApply, onClose, onToast }: { doc: FlowDoc; onApply: 
       <header>
         <h2>Markdown do arquivo</h2>
         <button onClick={copy}>Copiar</button>
-        <button aria-label="Fechar Markdown" onClick={onClose}>✕</button>
+        <button className="square" aria-label="Fechar Markdown" onClick={onClose}><Icon name="fechar" /></button>
       </header>
       <textarea spellCheck={false} aria-label="Markdown do arquivo" value={draft ?? text} onChange={(e) => change(e.target.value)}
         onBlur={() => { if (!invalid) setDraft(null); merge.current = false }} />

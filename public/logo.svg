@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="120" viewBox="-1 1 129 48" role="img" aria-label="Traço">
+  <style>
+    .t { stroke: #14151c } .f { stroke: #2540e0 } .n { fill: #2540e0 }
+    @media (prefers-color-scheme: dark) { .t { stroke: #f1f2f7 } .f { stroke: #8f9fff } .n { fill: #8f9fff } }
+  </style>
+  <g fill="none" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round">
+    <g class="t">
+      <path d="M8 5V25q0 9 9 9h1.500M1.5 14H18"/>
+      <path d="M28 34V14M28 24q0-10 10-10"/>
+      <path d="M66 24a10 10 0 1 0-20 0 10 10 0 0 0 20 0M66 14V34"/>
+      <path d="M95.5 17A10 10 0 1 0 95.5 31"/>
+      <path d="M125 24a10 10 0 1 0-20 0 10 10 0 0 0 20 0"/>
+    </g>
+    <path class="f" d="M88.5 34v5q0 5-5 5h-3"/>
+  </g>
+  <circle class="n" cx="79" cy="44" r="4"/>
+</svg>

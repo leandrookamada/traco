@@ -8,13 +8,16 @@
     "dev": "vite --open",
     "build": "tsc && vite build",
     "preview": "vite preview --open",
-    "test": "node --experimental-strip-types --test src/md.test.ts"
+    "test": "node --experimental-strip-types --test src/md.test.ts testes/lista.test.ts",
+    "test:tela": "playwright test",
+    "verificar": "tsc && npm test && npm run test:tela"
   },
   "dependencies": {
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
