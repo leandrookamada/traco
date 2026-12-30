@@ -57,6 +57,7 @@ test('não cria um arquivo por cima de outro', async ({ page }) => {
 test('baixa o quadro como imagem', async ({ page }) => {
   await abrir(page, { 'fluxo.md': FLUXO })
   await linha(page, 'fluxo').locator('.name').click()
+  await expect(page.locator('.node')).toHaveCount(1)
   const baixado = page.waitForEvent('download')
   await page.keyboard.press('Alt+KeyG')
   expect((await baixado).suggestedFilename()).toBe('fluxo.png')

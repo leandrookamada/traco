@@ -10,6 +10,7 @@ Todo erro encontrado no Traço entra aqui e ganha um teste, que roda em toda atu
 | ERR-004 | Corrigido | Pontinhos apareciam na logo antes de ela ser escrita (`d2458ce`) | `styles.css` |
 | ERR-005 | Corrigido | Uma pasta recolhida voltava aberta ao ser renomeada | `App.tsx` |
 | ERR-006 | Aberto | O texto da seta tapa a linha e a ponta quando os nós estão quase alinhados ([issue 3](https://github.com/leandrookamada/traco/issues/3)) | `geometry.ts` |
+| ERR-007 | Corrigido | Ao voltar para a janela, clicar ou soltar um item era ignorado enquanto a pasta era relida | `App.tsx` |
 
 ## Encontrou um erro?
 

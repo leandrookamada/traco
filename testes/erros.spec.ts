@@ -1,4 +1,4 @@
-import { abrir, arrastar, caminhos, expect, FLUXO, linha, responder, test } from './apoio.ts'
+import { abrir, arrastar, caminhos, expect, FLUXO, levar, linha, responder, test } from './apoio.ts'
 
 /* Um teste (ou mais) para cada erro de ERROS.md, com o número no nome.
  * `test.fail` marca erro ainda aberto: o teste roda e a falha é esperada. Quando a correção chega,
@@ -82,4 +82,31 @@ test.fail('ERR-006 o texto da seta não tapa a linha nem a ponta com nós quase 
   const texto = (await page.locator('.edge-label').boundingBox())!
   const ponta = (await page.locator('g.edge polygon').boundingBox())!
   expect(ponta.x - (texto.x + texto.width), 'linha visível entre o texto e a ponta').toBeGreaterThan(4)
+})
+
+test.describe('ERR-007 ao voltar para a janela, com o disco lento,', () => {
+  test.beforeEach(async ({ page }) => {
+    await abrir(page, { 'Destino/': '', 'solto.md': FLUXO })
+    await page.evaluate(() => {
+      const original = FileSystemFileHandle.prototype.getFile
+      FileSystemFileHandle.prototype.getFile = async function () {
+        await new Promise((r) => setTimeout(r, 400))
+        return original.call(this)
+      }
+    })
+  })
+  const voltar = () => { window.dispatchEvent(new Event('focus')) } // o app relê a pasta
+
+  test('soltar um item ainda o move', async ({ page }) => {
+    await levar(page, linha(page, 'solto'), linha(page, 'Destino'))
+    await page.evaluate(voltar)
+    await page.mouse.up()
+    await expect.poll(() => caminhos(page)).toEqual(['Destino/', 'Destino/solto.md'])
+  })
+
+  test('clicar num arquivo ainda o abre', async ({ page }) => {
+    await page.evaluate(voltar)
+    await linha(page, 'solto').locator('.name').click()
+    await expect(page.locator('.crumbs')).toHaveText('solto.md')
+  })
 })

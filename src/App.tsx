@@ -42,6 +42,8 @@ export function App() {
   const [toast, setToast] = useState<string | null>(null)
   const saver = useRef<Saver | null>(null)
   const busy = useRef(false)
+  /** Releitura da pasta em andamento, ao voltar para a janela. */
+  const syncing = useRef<Promise<void> | null>(null)
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -56,17 +58,21 @@ export function App() {
   const ask = (q: Question) => new Promise<string | null>((resolve) =>
     setQuestion({ q, done: (v) => { setQuestion(null); resolve(v) } }))
 
-  /** Uma operação de arquivo por vez, com erro mostrado ao usuário. */
+  function report(e: unknown) {
+    if ((e as DOMException).name === 'AbortError') return
+    console.error(e)
+    setToast(`Não deu certo: ${(e as Error).message}`)
+  }
+
+  /** Uma operação de arquivo por vez, com erro mostrado ao usuário. Espera a releitura da pasta, para o clique não se perder. */
   async function guard(job: () => Promise<void>) {
     if (busy.current) return
     busy.current = true
     try {
+      await syncing.current
       await job()
     } catch (e) {
-      if ((e as DOMException).name !== 'AbortError') {
-        console.error(e)
-        setToast(`Não deu certo: ${(e as Error).message}`)
-      }
+      report(e)
     } finally {
       busy.current = false
     }
@@ -239,8 +245,8 @@ export function App() {
   })
 
   async function onFocus() {
-    if (!root || busy.current) return
-    await guard(async () => {
+    if (!root || busy.current || syncing.current) return
+    const sync = async () => {
       const tree = await readTree(root.handle)
       setRoot(tree)
       const current = saver.current
@@ -250,7 +256,9 @@ export function App() {
         show(item, text)
         setToast('O arquivo foi alterado fora daqui e foi recarregado.')
       }
-    })
+    }
+    syncing.current = sync().catch(report).finally(() => { syncing.current = null })
+    await syncing.current
   }
 
   /* ---------- atalhos gerais ---------- */
