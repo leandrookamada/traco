@@ -74,3 +74,12 @@ test('ERR-005 pasta recolhida continua recolhida ao ser renomeada', async ({ pag
   await expect(linha(page, 'Novo')).toBeVisible()
   await expect(linha(page, 'a')).toHaveCount(0)
 })
+
+test.fail('ERR-006 o texto da seta não tapa a linha nem a ponta com nós quase alinhados', async ({ page }) => {
+  const desvio = 2 // com 0, a seta sai reta e o texto fica no meio dela
+  await abrir(page, { 'fluxo.md': `# F\n\n\`\`\`mermaid\nflowchart LR\n  n1{"Tem em estoque?"}\n  n2["Separar"]\n  n1 -->|"Sim"| n2\n  %% @pos n1 0 0\n  %% @pos n2 270 ${desvio}\n\`\`\`\n` })
+  await linha(page, 'fluxo').locator('.name').click()
+  const texto = (await page.locator('.edge-label').boundingBox())!
+  const ponta = (await page.locator('g.edge polygon').boundingBox())!
+  expect(ponta.x - (texto.x + texto.width), 'linha visível entre o texto e a ponta').toBeGreaterThan(4)
+})
